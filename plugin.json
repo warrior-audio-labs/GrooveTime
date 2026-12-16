@@ -1,0 +1,26 @@
+{
+  "slug": "GrooveTime",
+  "name": "Groove Time",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "Warrior Audio Labs",
+  "author": "Warrior Audio Labs",
+  "authorEmail": "",
+  "authorUrl": "https://github.com/warrior-audio-labs",
+  "pluginUrl": "https://github.com/warrior-audio-labs/GrooveTime",
+  "manualUrl": "https://github.com/warrior-audio-labs/GrooveTime",
+  "sourceUrl": "https://github.com/warrior-audio-labs/GrooveTime",
+  "donateUrl": "",
+  "changelogUrl": "",
+  "modules": [
+    {
+      "slug": "GrooveTime",
+      "name": "Groove Time",
+      "description": "Accessible BPM clock with three outputs, assignable rates, and groove templates.",
+      "tags": [
+        "Utility",
+        "Clock"
+      ]
+    }
+  ]
+}
