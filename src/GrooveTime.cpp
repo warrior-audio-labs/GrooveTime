@@ -7,7 +7,9 @@
 #include <string>
 #include <vector>
 #include <osdialog.h>
-#include <zlib.h>
+extern "C" {
+#include "miniz.h"
+}
 
 namespace {
 
@@ -209,36 +211,67 @@ static std::string readFileBytes(const std::string& path, bool& ok) {
 
 static bool gzipDecompress(const std::string& in, std::string& out) {
 	if (in.size() < 2) return false;
-	unsigned char c0 = (unsigned char)in[0];
-	unsigned char c1 = (unsigned char)in[1];
-	if (!(c0 == 0x1f && c1 == 0x8b)) {
+	const unsigned char* b = (const unsigned char*)in.data();
+	size_t n = in.size();
+	if (!(b[0] == 0x1f && b[1] == 0x8b)) {
 		// Not gzip; maybe plain XML
 		out = in;
 		return true;
 	}
-	z_stream strm{};
-	strm.next_in = (Bytef*)in.data();
-	strm.avail_in = (uInt)in.size();
-	// 15 + 16 = gzip wrapper
-	if (inflateInit2(&strm, 15 + 16) != Z_OK) return false;
-	std::string result;
-	result.resize(256 * 1024);
-	int ret = Z_OK;
-	while (ret == Z_OK) {
-		if (strm.total_out >= result.size()) {
-			if (result.size() >= (1 << 20)) { inflateEnd(&strm); return false; }
-			result.resize(result.size() * 2);
-		}
-		strm.next_out = (Bytef*)(&result[0] + strm.total_out);
-		strm.avail_out = (uInt)(result.size() - strm.total_out);
-		ret = inflate(&strm, Z_NO_FLUSH);
-		if (ret != Z_OK && ret != Z_STREAM_END) {
-			inflateEnd(&strm);
-			return false;
-		}
+	// Minimal gzip header parse (RFC 1952)
+	if (n < 18) return false;
+	if (b[2] != 8) return false; // deflate only
+	unsigned char flg = b[3];
+	size_t pos = 10;
+	// FEXTRA
+	if (flg & 0x04) {
+		if (pos + 2 > n) return false;
+		size_t xlen = (size_t)b[pos] | ((size_t)b[pos + 1] << 8);
+		pos += 2 + xlen;
 	}
-	result.resize(strm.total_out);
-	inflateEnd(&strm);
+	// FNAME
+	if (flg & 0x08) {
+		while (pos < n && b[pos] != 0) pos++;
+		if (pos >= n) return false;
+		pos++;
+	}
+	// FCOMMENT
+	if (flg & 0x10) {
+		while (pos < n && b[pos] != 0) pos++;
+		if (pos >= n) return false;
+		pos++;
+	}
+	// FHCRC
+	if (flg & 0x02) {
+		if (pos + 2 > n) return false;
+		pos += 2;
+	}
+	if (pos + 8 > n) return false; // header + trailer
+	size_t deflateSize = n - pos - 8; // exclude 8-byte trailer
+	const unsigned char* deflateData = b + pos;
+
+	size_t outCapacity = 256 * 1024;
+	std::string result;
+	result.resize(outCapacity);
+	size_t inSize = deflateSize;
+	size_t outSize = outCapacity;
+	int flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+	tinfl_decompressor decomp;
+	tinfl_init(&decomp);
+	tinfl_status st = tinfl_decompress(&decomp, deflateData, &inSize, (mz_uint8*)&result[0], (mz_uint8*)&result[0], &outSize, flags);
+	if (st == TINFL_STATUS_HAS_MORE_OUTPUT) {
+		// grow and continue in a loop
+		// Need to restart with larger buffer; simplest: use heap helper by copying to a vector approach
+		// Fallback: use tinfl_decompress_mem_to_heap-like manual loop
+		// Restart with bigger buffer
+		result.resize(1024 * 1024);
+		outSize = result.size();
+		inSize = deflateSize;
+		tinfl_init(&decomp);
+		st = tinfl_decompress(&decomp, deflateData, &inSize, (mz_uint8*)&result[0], (mz_uint8*)&result[0], &outSize, flags);
+	}
+	if (st != TINFL_STATUS_DONE) return false;
+	result.resize(outSize);
 	out.swap(result);
 	return true;
 }
