@@ -135,11 +135,11 @@ static const std::array<GrooveTemplate, 26> kGrooves = makeGrooves();
 static inline float clampf(float v, float lo, float hi) {
 	return std::fmin(hi, std::fmax(lo, v));
 }
-static inline bool finitef(float v) {
+static inline bool gtIsFinite(float v) {
 	return std::isfinite(v);
 }
 static inline float safeParam(float v, float def, float lo, float hi) {
-	if (!finitef(v)) return def;
+	if (!gtIsFinite(v)) return def;
 	return clampf(v, lo, hi);
 }
 
@@ -295,15 +295,6 @@ static bool parseFloatAttr(const std::string& tag, const char* key, float& value
 	}
 }
 
-static std::string parseStringAttr(const std::string& tag, const char* key) {
-	std::string needle = std::string(key) + "=\"";
-	size_t p = tag.find(needle);
-	if (p == std::string::npos) return {};
-	p += needle.size();
-	size_t e = tag.find('"', p);
-	if (e == std::string::npos) return {};
-	return tag.substr(p, e - p);
-}
 
 struct AgrResult {
 	bool ok = false;
@@ -621,7 +612,7 @@ struct GrooveTime : Module {
 		float knob = safeParam(params[BPM_KNOB_PARAM].getValue(), kDefaultBpm, kMinBpm, kMaxBpm);
 		if (inputs[CLOCK_INPUT].isConnected() && clockInHasInterval && clockInInterval > 0.0001f) {
 			float measured = 60.f / clockInInterval;
-			if (finitef(measured)) return clampf(measured, kMinBpm, kMaxBpm);
+			if (gtIsFinite(measured)) return clampf(measured, kMinBpm, kMaxBpm);
 		}
 		return knob;
 	}
