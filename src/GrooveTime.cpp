@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <mutex>
 #include <osdialog.h>
 extern "C" {
 #include "miniz.h"
@@ -470,6 +471,7 @@ struct BpmParamQuantity : ParamQuantity {
 };
 
 struct GrooveTime : Module {
+	std::recursive_mutex dataMutex;
 	enum ParamId {
 		RUN_BUTTON_PARAM,
 		RESET_BUTTON_PARAM,
@@ -618,6 +620,8 @@ struct GrooveTime : Module {
 	}
 
 	void onReset() override {
+		Module::onReset();
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
 		running = true;
 		grooveType = 0;
 		customLoaded = false;
@@ -636,6 +640,7 @@ struct GrooveTime : Module {
 	}
 
 	json_t* dataToJson() override {
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "running", json_boolean(running));
 		json_object_set_new(rootJ, "grooveType", json_integer(grooveType));
@@ -653,6 +658,8 @@ struct GrooveTime : Module {
 	}
 
 	void dataFromJson(json_t* rootJ) override {
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
+		Module::dataFromJson(rootJ);
 		// Defaults
 		running = true;
 		grooveType = 0;
@@ -662,6 +669,7 @@ struct GrooveTime : Module {
 
 		if (!rootJ) {
 			resetEngines();
+			lastGrooveStatus.clear();
 			return;
 		}
 
@@ -689,7 +697,6 @@ struct GrooveTime : Module {
 						any = any || (f != 0.f);
 					}
 				}
-				// accept even if all zero? accept if name exists or any offset present or array present
 				customLoaded = (n > 0) || !customName.empty();
 				(void)any;
 			}
@@ -722,6 +729,7 @@ struct GrooveTime : Module {
 	}
 
 	void process(const ProcessArgs& args) override {
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
 		float dt = args.sampleTime;
 		if (!(dt > 0.f) || !std::isfinite(dt)) return;
 
@@ -843,20 +851,24 @@ struct GrooveTime : Module {
 		bool okRead = false;
 		std::string bytes = readFileBytes(path, okRead);
 		if (!okRead) {
+			std::lock_guard<std::recursive_mutex> lock(dataMutex);
 			lastGrooveStatus = "Could not read groove file.";
 			return;
 		}
 		std::string xml;
 		if (!gzipDecompress(bytes, xml)) {
+			std::lock_guard<std::recursive_mutex> lock(dataMutex);
 			lastGrooveStatus = "Could not decompress groove file.";
 			return;
 		}
 		AgrResult r = parseAgr(xml);
 		if (!r.ok) {
+			std::lock_guard<std::recursive_mutex> lock(dataMutex);
 			lastGrooveStatus = r.error.empty() ? "Could not parse groove file." : r.error;
 			return;
 		}
 		// Apply
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
 		for (int i = 0; i < kGrooveSteps; i++) customOffsets[i] = clampf(r.offsets[i], 0.f, 0.5f);
 		customName = r.name.empty() ? basenameNoExt(path) : r.name;
 		customLoaded = true;
@@ -865,6 +877,7 @@ struct GrooveTime : Module {
 	}
 
 	void clearCustomGroove() {
+		std::lock_guard<std::recursive_mutex> lock(dataMutex);
 		customLoaded = false;
 		customName.clear();
 		for (int i = 0; i < kGrooveSteps; i++) customOffsets[i] = 0.f;
@@ -934,13 +947,19 @@ struct GrooveTimeWidget : ModuleWidget {
 			int index = 0;
 			void onAction(const event::Action& e) override {
 				if (!module) return;
+				std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
 				int maxType = (int)kGrooves.size() - 1;
 				if (module->customLoaded) maxType = (int)kGrooves.size();
 				if (index < 0 || index > maxType) return;
 				module->grooveType = index;
 			}
 			void step() override {
-				rightText = (module && module->grooveType == index) ? "✔" : "";
+				if (module) {
+					std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
+					rightText = (module->grooveType == index) ? "✔" : "";
+				} else {
+					rightText = "";
+				}
 				MenuItem::step();
 			}
 		};
@@ -955,12 +974,15 @@ struct GrooveTimeWidget : ModuleWidget {
 					it->index = i;
 					sub->addChild(it);
 				}
-				if (module && module->customLoaded) {
-					sub->addChild(new MenuSeparator());
-					GrooveItem* it = createMenuItem<GrooveItem>(module->customName.empty() ? "Loaded .agr Groove" : module->customName);
-					it->module = module;
-					it->index = (int)kGrooves.size();
-					sub->addChild(it);
+				if (module) {
+					std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
+					if (module->customLoaded) {
+						sub->addChild(new MenuSeparator());
+						GrooveItem* it = createMenuItem<GrooveItem>(module->customName.empty() ? "Loaded .agr Groove" : module->customName);
+						it->module = module;
+						it->index = (int)kGrooves.size();
+						sub->addChild(it);
+					}
 				}
 				return sub;
 			}
@@ -968,7 +990,10 @@ struct GrooveTimeWidget : ModuleWidget {
 
 		GrooveMenu* gm = createMenuItem<GrooveMenu>("Groove Type");
 		gm->module = module;
-		gm->rightText = module->currentGrooveName() + "  ▸";
+		{
+			std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
+			gm->rightText = module->currentGrooveName() + "  ▸";
+		}
 		menu->addChild(gm);
 
 		menu->addChild(createMenuItem("Load Ableton Groove (.agr)...", "", [=]() {
@@ -981,7 +1006,12 @@ struct GrooveTimeWidget : ModuleWidget {
 				if (module) module->clearCustomGroove();
 			}
 			void step() override {
-				disabled = !(module && module->customLoaded);
+				if (module) {
+					std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
+					disabled = !module->customLoaded;
+				} else {
+					disabled = true;
+				}
 				MenuItem::step();
 			}
 		};
@@ -989,9 +1019,12 @@ struct GrooveTimeWidget : ModuleWidget {
 		clear->module = module;
 		menu->addChild(clear);
 
-		if (!module->lastGrooveStatus.empty()) {
-			menu->addChild(new MenuSeparator());
-			menu->addChild(createMenuLabel(module->lastGrooveStatus));
+		{
+			std::lock_guard<std::recursive_mutex> lock(module->dataMutex);
+			if (!module->lastGrooveStatus.empty()) {
+				menu->addChild(new MenuSeparator());
+				menu->addChild(createMenuLabel(module->lastGrooveStatus));
+			}
 		}
 	}
 };
